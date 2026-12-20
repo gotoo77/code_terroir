@@ -411,6 +411,9 @@ fn product_image_markup(product: &Product) -> String {
 // Générer une page HTML avec les informations de traçabilité
 fn generate_traceability_html(info: &TraceabilityInfo) -> String {
     if let (Some(product), Some(batch)) = (&info.product, &info.batch) {
+        if batch.state == "recalled" {
+            return generate_recall_html(product, batch, info);
+        }
         let nutrition_rows = [
             ("Énergie", product.energie_kcal_100g.map(|v| format!("{v:.0} kcal"))),
             ("Glucides", product.glucides_100g.map(|v| format!("{v:.1} g"))),
@@ -633,6 +636,138 @@ fn generate_traceability_html(info: &TraceabilityInfo) -> String {
     }
 }
 
+// Fiche publique d'un lot rappelé : le QR reste consultable, mais le produit
+// n'est plus présenté comme normalement commercialisable.
+fn generate_recall_html(product: &Product, batch: &Batch, info: &TraceabilityInfo) -> String {
+    let reason = batch
+        .recall_reason
+        .as_deref()
+        .map(escape_html)
+        .unwrap_or_else(|| "Motif non renseigné".to_string());
+    let recall_date = batch
+        .recall_date
+        .map(|date| date.format("%d/%m/%Y à %H:%M UTC").to_string())
+        .unwrap_or_else(|| "Date non renseignée".to_string());
+    let allergen_badges = |allergens: &[String]| {
+        if allergens.is_empty() {
+            "<span class=\"value\">Aucun allergène déclaré</span>".to_string()
+        } else {
+            allergens
+                .iter()
+                .map(|allergen| {
+                    format!(
+                        "<span class=\"badge allergen\">{}</span>",
+                        escape_html(allergen)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        }
+    };
+    let ingredient_rows = info
+        .product_ingredients
+        .iter()
+        .map(|line| {
+            format!(
+                "<li><strong>{}</strong> ({}) - producteur {} : {}</li>",
+                escape_html(&line.ingredient_name),
+                escape_html(
+                    line.ingredient_category
+                        .as_deref()
+                        .unwrap_or("catégorie non renseignée")
+                ),
+                escape_html(&line.producer_name),
+                allergen_badges(&line.ingredient_allergens)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    format!(
+        r#"
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rappel - {} - Code Terroir</title>
+    <style>
+        body {{ font-family: Georgia, serif; margin: 0; background: #f8efec; color: #2e2a24; }}
+        .container {{ max-width: 860px; margin: 24px auto; background: #fff; padding: 32px; border-radius: 18px; box-shadow: 0 20px 45px rgba(62, 48, 32, 0.12); }}
+        .header {{ text-align: center; border-bottom: 2px solid #a03a2d; padding-bottom: 24px; margin-bottom: 30px; }}
+        .brand {{ font-size: 14px; letter-spacing: 0.24em; text-transform: uppercase; color: #a03a2d; margin-bottom: 8px; }}
+        .product-name {{ color: #5f3a14; font-size: 32px; font-weight: bold; margin-bottom: 10px; }}
+        .alert {{ border: 3px solid #a03a2d; background: #fff1ee; border-radius: 12px; padding: 20px; margin-bottom: 28px; }}
+        .alert h1 {{ color: #a03a2d; margin: 0 0 12px; font-size: 26px; }}
+        .alert p {{ color: #7a2318; font-weight: bold; margin: 8px 0 0; }}
+        .section {{ margin-bottom: 25px; }}
+        .section h2 {{ color: #495057; border-left: 4px solid #a03a2d; padding-left: 15px; margin-bottom: 15px; font-size: 20px; }}
+        .info-grid {{ display: grid; gap: 10px; }}
+        .info-item {{ display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid #eee; }}
+        .label {{ font-weight: bold; color: #495057; }}
+        .value {{ color: #6c757d; text-align: right; }}
+        .badge {{ display: inline-block; background: #5f7f4a; color: white; padding: 4px 12px; border-radius: 20px; font-size: 12px; margin: 2px; }}
+        .badge.allergen {{ background: #a03a2d; }}
+        ul {{ padding-left: 20px; }}
+        li {{ margin-bottom: 8px; }}
+        .footer {{ text-align: center; margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee; color: #6c757d; font-size: 14px; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="brand">Avis de rappel</div>
+            <div class="product-name">{}</div>
+            <p>Information de sécurité alimentaire</p>
+        </div>
+
+        <div class="alert" role="alert">
+            <h1>⚠️ Lot rappelé</h1>
+            <p>Ne consommez pas ce produit. Contactez le producteur ou rapportez-le au point de vente.</p>
+        </div>
+
+        <div class="section">
+            <h2>Informations sur le rappel</h2>
+            <div class="info-grid">
+                <div class="info-item"><span class="label">Code lot :</span><span class="value">{}</span></div>
+                <div class="info-item"><span class="label">Motif :</span><span class="value">{}</span></div>
+                <div class="info-item"><span class="label">Date du rappel :</span><span class="value">{}</span></div>
+                <div class="info-item"><span class="label">Site de production :</span><span class="value">{}</span></div>
+                <div class="info-item"><span class="label">DLUO/DDM :</span><span class="value">{}</span></div>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>Allergènes déclarés pour le produit</h2>
+            <div>{}</div>
+        </div>
+
+        <div class="section">
+            <h2>Ingrédients et producteurs</h2>
+            <ul>{}</ul>
+        </div>
+
+        <div class="footer">
+            <p>Fiche de rappel publiée par Code Terroir</p>
+            <p>Consultée le {}</p>
+        </div>
+    </div>
+</body>
+</html>
+        "#,
+        escape_html(&product.name),
+        escape_html(&product.name),
+        escape_html(&batch.lot_code),
+        reason,
+        recall_date,
+        escape_html(&batch.production_site),
+        batch.dluo_ddm.format("%d/%m/%Y"),
+        allergen_badges(&product.allergenes),
+        ingredient_rows,
+        chrono::Utc::now().format("%d/%m/%Y à %H:%M UTC")
+    )
+}
+
 // Générer une page HTML d'erreur
 fn generate_error_html(slug: &str) -> String {
     format!(
@@ -740,5 +875,179 @@ mod tests {
         assert_eq!(ratios[0].1, "50 %");
         assert_eq!(ratios[1].1, "30 %");
         assert_eq!(ratios[2].1, "20 %");
+    }
+
+    fn sample_product() -> Product {
+        Product {
+            id: Uuid::new_v4(),
+            producer_id: Uuid::new_v4(),
+            name: String::from("Test"),
+            category: String::from("confiture"),
+            recipe_id: None,
+            description_marketing: Some(String::from("Produit de test")),
+            ingredients: None,
+            nutritional_values: None,
+            image_url: None,
+            nutriscore: Some(String::from("B")),
+            energie_kcal_100g: Some(210.0),
+            glucides_100g: Some(50.0),
+            lipides_100g: Some(30.0),
+            proteines_100g: Some(20.0),
+            allergenes: vec![String::from("celeri")],
+            labels_certifications: vec![String::from("bio")],
+            visuels: vec![],
+            conseils_utilisation: Some(String::from("À déguster frais")),
+            infos_legales: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    fn sample_batch(state: &str) -> Batch {
+        let now = chrono::Utc::now();
+        Batch {
+            id: Uuid::new_v4(),
+            product_id: Uuid::new_v4(),
+            producer_id: Uuid::new_v4(),
+            lot_code: String::from("LOT-TEST-1"),
+            production_date: now,
+            dluo_ddm: now + chrono::Duration::days(365),
+            quantity_produced: 10,
+            production_site: String::from("Atelier Test"),
+            operators: vec![],
+            production_parameters: None,
+            resultats_controle: None,
+            docs_associes: None,
+            state: state.to_string(),
+            notes: None,
+            recall_reason: None,
+            recall_date: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn sample_info(batch: Batch) -> TraceabilityInfo {
+        TraceabilityInfo {
+            success: true,
+            message: String::from("test"),
+            qr_tag: None,
+            batch: Some(batch),
+            product: Some(sample_product()),
+            product_ingredients: vec![],
+            linked_producers: vec![],
+            scan_recorded: false,
+        }
+    }
+
+    #[test]
+    fn recalled_batch_page_is_a_recall_notice_without_commercial_claims() {
+        use chrono::TimeZone;
+
+        let mut batch = sample_batch("recalled");
+        batch.lot_code = String::from("LOT-RAPPEL-42");
+        batch.recall_reason = Some(String::from("<script>allergène non déclaré</script>"));
+        batch.recall_date = Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 19, 10, 30, 0)
+                .unwrap(),
+        );
+
+        let html = generate_traceability_html(&sample_info(batch));
+
+        assert!(html.contains("Lot rappelé"));
+        assert!(html.contains("LOT-RAPPEL-42"));
+        assert!(html.contains("19/12/2026 à 10:30 UTC"));
+        assert!(html.contains("&lt;script&gt;allergène non déclaré&lt;/script&gt;"));
+        assert!(!html.contains("<script>allergène non déclaré</script>"));
+        assert!(html.contains("Ne consommez pas ce produit"));
+        assert!(!html.contains("Authentifié par Code Terroir"));
+        assert!(!html.contains("Traçabilité artisanale authentifiée"));
+        assert!(!html.contains("Nutriscore"));
+        assert!(!html.contains("Produit de test"));
+    }
+
+    #[test]
+    fn non_recalled_batch_page_keeps_existing_presentation() {
+        let html = generate_traceability_html(&sample_info(sample_batch("draft")));
+
+        assert!(html.contains("Authentifié par Code Terroir"));
+        assert!(html.contains("Traçabilité artisanale authentifiée"));
+        assert!(!html.contains("Lot rappelé"));
+    }
+
+    #[test]
+    fn recall_page_uses_safe_fallbacks_for_missing_reason_and_date() {
+        let mut batch = sample_batch("recalled");
+        batch.recall_reason = None;
+        batch.recall_date = None;
+
+        let html = generate_traceability_html(&sample_info(batch));
+
+        assert!(html.contains("Motif non renseigné"));
+        assert!(html.contains("Date non renseignée"));
+        assert!(!html.contains("Authentifié par Code Terroir"));
+    }
+
+    #[test]
+    fn recall_page_escapes_every_dynamic_field() {
+        use chrono::TimeZone;
+
+        let mut product = sample_product();
+        product.name = String::from("<img src=x onerror=alert(1)>");
+        product.allergenes = vec![String::from("<b>lait</b>")];
+
+        let mut batch = sample_batch("recalled");
+        batch.lot_code = String::from("\"><script>lot</script>");
+        batch.production_site = String::from("&site");
+        batch.recall_reason = Some(String::from("'><script>motif</script>"));
+        batch.recall_date = Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 19, 10, 30, 0)
+                .unwrap(),
+        );
+
+        let mut info = sample_info(batch);
+        info.product = Some(product);
+        info.product_ingredients = vec![PublicIngredientLine {
+            ingredient_id: Uuid::new_v4(),
+            ingredient_name: String::from("<script>ing</script>"),
+            ingredient_category: Some(String::from("<u>cat</u>")),
+            ingredient_allergens: vec![String::from("<i>allergene</i>")],
+            producer_id: Uuid::new_v4(),
+            producer_name: String::from("<em>prod</em>"),
+            producer_city: String::from("Agen"),
+            producer_email: String::from("x@example.test"),
+            producer_phone: None,
+            quantity: Some(1.0),
+            unit: Some(String::from("kg")),
+            notes: None,
+            sort_order: 0,
+        }];
+
+        let html = generate_traceability_html(&info);
+
+        for raw in [
+            "<img src=x",
+            "<script>lot",
+            "<script>motif",
+            "<b>lait",
+            "<script>ing",
+            "<u>cat",
+            "<i>allergene",
+            "<em>prod",
+        ] {
+            assert!(!html.contains(raw), "balise brute non échappée: {raw}");
+        }
+
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(html.contains("&quot;&gt;&lt;script&gt;lot&lt;/script&gt;"));
+        assert!(html.contains("&amp;site"));
+        assert!(html.contains("&#x27;&gt;&lt;script&gt;motif&lt;/script&gt;"));
+        assert!(html.contains("&lt;b&gt;lait&lt;/b&gt;"));
+        assert!(html.contains("&lt;script&gt;ing&lt;/script&gt;"));
+        assert!(html.contains("&lt;u&gt;cat&lt;/u&gt;"));
+        assert!(html.contains("&lt;i&gt;allergene&lt;/i&gt;"));
+        assert!(html.contains("&lt;em&gt;prod&lt;/em&gt;"));
     }
 }
